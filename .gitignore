@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+third_party/
+lean/.lake/
+out/
+.hypothesis/
+.pytest_cache/

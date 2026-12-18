@@ -1,0 +1,102 @@
+"""Public entry point: ``gradsmith.compile(model, example_inputs)``."""
+
+from __future__ import annotations
+
+import builtins
+import copy
+import types
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import torch
+
+from .autodiff import Backward, differentiate
+from .codegen.python import emit
+from .frontend.export import export
+from .ir import Graph
+from .raise_patterns import raise_patterns
+from .rules import Ctx, get_rule
+
+
+@dataclass
+class CompiledModel:
+    model: torch.nn.Module
+    graph: Graph
+    backward_ir: Backward
+    source: str
+    raised: dict[str, int] = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.module = types.ModuleType("gradsmith_generated")
+        exec(builtins.compile(self.source, "<gradsmith generated>", "exec"), self.module.__dict__)
+
+    def _state(self):
+        params = dict(self.model.named_parameters(remove_duplicate=False))
+        buffers = dict(self.model.named_buffers(remove_duplicate=False))
+        return params, buffers
+
+    def forward(self, *inputs):
+        params, buffers = self._state()
+        return self.module.forward(params, buffers, list(inputs))
+
+    def backward(self, saved, grad_outputs=None):
+        if grad_outputs is None:
+            grad_outputs = [None] * len(self.graph.outputs)
+            for i, o in enumerate(self.graph.outputs):
+                v = self.graph.values[o]
+                if v.shape != ():
+                    raise ValueError("grad_outputs is required for non-scalar outputs")
+                p = next(iter(self.model.parameters()))
+                grad_outputs[i] = torch.ones((), dtype=v.dtype, device=p.device)
+        grads = self.module.backward(saved, grad_outputs)
+        # tied parameters: export keeps one name per tensor; report the grad under every alias
+        by_id: dict[int, list[str]] = {}
+        for name, p in self.model.named_parameters(remove_duplicate=False):
+            by_id.setdefault(id(p), []).append(name)
+        out = {}
+        for name, p in self.model.named_parameters(remove_duplicate=False):
+            for alias in by_id[id(p)]:
+                if alias in grads:
+                    out[name] = grads[alias]
+        return out
+
+    def value_and_grad(self, *inputs):
+        """Loss (first output) and {param name: grad}: the drop-in for loss.backward()."""
+        outs, saved = self.forward(*inputs)
+        return outs[0], self.backward(saved)
+
+    def emit(self, path: str | Path) -> Path:
+        path = Path(path)
+        path.write_text(self.source)
+        return path
+
+    def proof_status(self) -> dict[str, list[str | None]]:
+        """op -> Lean theorems covering its nodes in this graph (None = some node has no proof).
+
+        Per-op theorems only: instantiating Gradsmith.program_isVJP for this exact graph
+        (a generated Model.lean) is not done yet.
+        """
+        out: dict[str, set] = {}
+        for n in self.graph.nodes:
+            out.setdefault(n.op, set()).add(get_rule(n.op).lean_for(Ctx(n, self.graph)))
+        return {op: sorted(ts, key=str) for op, ts in sorted(out.items())}
+
+
+def trace(model: torch.nn.Module, example_inputs: tuple, *, fuse: bool = True) -> tuple[Graph, dict[str, int]]:
+    """torch.export + cleanup + pattern raising: the IR that differentiation starts from."""
+    graph = export(model, example_inputs)
+    graph.dce()
+    raised = raise_patterns(graph) if fuse else {}
+    return graph, raised
+
+
+def from_graph(model: torch.nn.Module, graph: Graph, raised: dict[str, int] | None = None) -> CompiledModel:
+    """Differentiate and generate code for a traced graph (``model`` supplies the parameters)."""
+    graph = copy.deepcopy(graph)
+    bwd = differentiate(graph, [v.name for v in graph.params()])
+    return CompiledModel(model, graph, bwd, emit(graph, bwd), dict(raised or {}))
+
+
+def compile(model: torch.nn.Module, example_inputs: tuple, *, fuse: bool = True) -> CompiledModel:  # noqa: A001
+    graph, raised = trace(model, example_inputs, fuse=fuse)
+    return from_graph(model, graph, raised)
