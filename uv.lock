@@ -152,6 +152,11 @@ dependencies = [
     { name = "torch" },
 ]
 
+[package.optional-dependencies]
+triton = [
+    { name = "triton" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "hypothesis" },
@@ -167,7 +172,9 @@ models = [
 requires-dist = [
     { name = "numpy" },
     { name = "torch", specifier = ">=2.6" },
+    { name = "triton", marker = "extra == 'triton'", specifier = ">=3.2" },
 ]
+provides-extras = ["triton"]
 
 [package.metadata.requires-dev]
 dev = [

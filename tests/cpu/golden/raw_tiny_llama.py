@@ -2,6 +2,8 @@
 
 Raw forward and backward for this exact architecture and shape. No autograd is used:
 every gradient below is written out explicitly.
+Plain variant: PyTorch ops only. This file depends on nothing but torch.
+
 Rules used and the Lean theorem covering each (see lean/Gradsmith):
   add            Gradsmith.Rules.addP_isVJP
   attention      Gradsmith.Rules.gqa_isVJP
@@ -19,12 +21,21 @@ Rules used and the Lean theorem covering each (see lean/Gradsmith):
 import torch
 import torch.nn.functional as F
 
-from gradsmith.runtime import sum_to
-
 PARAMS = ['embed.weight', 'blocks.0.attn_norm.weight', 'blocks.0.attn.wq.weight', 'blocks.0.attn.wk.weight', 'blocks.0.attn.wv.weight', 'blocks.0.attn.wo.weight', 'blocks.0.mlp_norm.weight', 'blocks.0.mlp.w1.weight', 'blocks.0.mlp.w3.weight', 'blocks.0.mlp.w2.weight', 'norm.weight', 'lm_head.weight']
 BUFFERS = ['cos', 'sin']
 INPUTS = ['tokens', 'targets']
 SAVED = ['p_embed_weight', 'p_blocks_0_attn_norm_weight', 'p_blocks_0_attn_wq_weight', 'p_blocks_0_attn_wk_weight', 'p_blocks_0_attn_wv_weight', 'p_blocks_0_attn_wo_weight', 'p_blocks_0_mlp_norm_weight', 'p_blocks_0_mlp_w1_weight', 'p_blocks_0_mlp_w3_weight', 'p_blocks_0_mlp_w2_weight', 'p_norm_weight', 'p_lm_head_weight', 'targets', 'slice_1', 'slice_2', 'embedding', 'mul_1', 'transpose', 'transpose_2', 'add_1', 'add_2', 'scaled_dot_product_attention', 'view_3', 'add_3', 'mul_7', 'linear_4', 'linear_5', 'mul_8', 'add_5', 'mul_10', 'view_4', 'view_5']
+
+
+def sum_to(g, shape):
+    """Adjoint of broadcasting ``shape`` up to ``g.shape``: sum over the broadcast dimensions."""
+    shape = tuple(shape)
+    if g.shape == shape:
+        return g
+    lead = g.dim() - len(shape)
+    dims = list(range(lead)) + [lead + i for i, s in enumerate(shape) if s == 1 and g.shape[lead + i] != 1]
+    out = g.sum(dims, keepdim=True) if dims else g
+    return out.reshape(shape)
 
 
 @torch.no_grad()

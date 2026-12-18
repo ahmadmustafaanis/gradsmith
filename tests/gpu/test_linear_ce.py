@@ -1,5 +1,6 @@
 """Fused linear + cross-entropy vs fp64 autograd and eager torch."""
 
+import pytest
 import torch
 import torch.nn.functional as F
 from hypothesis import example, given, settings
@@ -74,3 +75,38 @@ def test_linear_ce_loss_only_and_upstream_scale():
     dh3, dw3 = linear_ce_bwd(torch.tensor(3.0, device="cuda"), dh, dw)
     torch.testing.assert_close(dh3, 3 * dh)
     torch.testing.assert_close(dw3, 3 * dw)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_linear_ce_no_coherent_bias(dtype):
+    """Each row of dlogits = (softmax − onehot)/n sums to 0, so dh has no component along the mean
+    embedding W̄. Rounding the stored dlogits must not break that the same way in every row: real
+    vocabularies (GPT-2) share a large W̄, and a same-sign row-sum error adds a bias along W̄ to
+    every row of dh that backprop then amplifies (found on GPT-2: 3× eager's gradient error,
+    because 1/n was applied in fp32 before rounding).
+
+    Measured as the common (mean-over-rows) part of the dh error. Bound: 2× eager's plus the
+    unavoidable floor. With p_t ≪ 2⁻⁹ (random targets) the stored target entry −c(1 − p_t)
+    rounds to −c in every row, for the kernel and eager alike, losing c·p_t·W_t per row. Eager's
+    own bias is smaller only because its rounded log-probabilities happen to bias p upwards.
+    """
+    torch.manual_seed(0)
+    n, d, v = 4096, 64, 8192
+    wbar = torch.randn(d) * 4
+    w = (torch.randn(v, d) * 0.5 + wbar).to(dtype).cuda()
+    h = (torch.randn(n, d) * 0.3).to(dtype).cuda()
+    t = torch.randint(0, v, (n,), device="cuda")
+    t[:5] = -100
+    _, dh, _ = linear_ce_fwd(h, w, t)
+    he = leaf(h)
+    F.cross_entropy(he @ w.t(), t).backward()
+    hx = h.double().requires_grad_()
+    logits = hx @ w.double().t()
+    F.cross_entropy(logits, t).backward()
+    bias = lambda g: (g.double() - hx.grad).mean(0).norm().item()  # noqa: E731
+    valid = t != -100
+    c = torch.tensor(1.0 / valid.sum().item(), dtype=dtype).double().item()
+    p_t = torch.softmax(logits.detach(), -1).gather(1, t.clamp_min(0)[:, None])[:, 0]
+    floor = (c * (p_t * valid)[:, None] * w.double()[t.clamp_min(0)]).mean(0).norm().item()
+    assert bias(dh) <= 2 * bias(he.grad) + 2 * floor, (
+        f"coherent dh bias {bias(dh):.2e} vs eager {bias(he.grad):.2e}, one-rounding floor {floor:.2e}")

@@ -15,13 +15,17 @@ _TRACE_CACHE: dict = {}
 
 
 def compile_and_grads(model, inputs, *, fuse=True, seed=0, cache_key=None):
-    """``cache_key`` reuses the exported graph (the mutation tests re-run codegen thousands of times)."""
+    """``cache_key`` reuses the exported graph (the mutation tests re-run codegen thousands of times).
+
+    ``fuse="linear_ce"`` = fused patterns plus the linear + cross-entropy rewrite (reference code).
+    """
     gen = torch.Generator().manual_seed(seed)
+    kw = dict(fuse=True, kernels="reference") if fuse == "linear_ce" else dict(fuse=fuse)
     if cache_key is None:
-        cm = gradsmith.compile(model, inputs, fuse=fuse)
+        cm = gradsmith.compile(model, inputs, **kw)
     else:
         if (cache_key, fuse) not in _TRACE_CACHE:
-            _TRACE_CACHE[(cache_key, fuse)] = gradsmith.api.trace(model, inputs, fuse=fuse)
+            _TRACE_CACHE[(cache_key, fuse)] = gradsmith.api.trace(model, inputs, **kw)
         cm = gradsmith.api.from_graph(model, *_TRACE_CACHE[(cache_key, fuse)])
     outs, saved = cm.forward(*inputs)
     cots = _cotangents(outs, gen)

@@ -1,139 +1,118 @@
 # gradsmith
 
-gradsmith takes a PyTorch model and writes out its backward pass as plain, readable PyTorch code, with no autograd involved. Each backward rule is proved correct in Lean 4 + Mathlib, checked against autograd and finite differences, and stress-tested with mutation testing. Fused Triton kernels cover the hot ops of a Llama block.
+**Give it a PyTorch model. Get back its backward pass as plain PyTorch code: no autograd, every gradient rule proven in Lean 4.**
+
+- **Plain backprop.** One `.py` file with `forward()` and `backward()` that needs nothing but `torch`. Read it, diff it, edit it.
+- **Proof-backed.** Every gradient rule has a Lean 4 + Mathlib theorem showing it is the true derivative.
+- **Fused kernels, opt in.** Triton kernels for RMSNorm, RoPE, SwiGLU, attention and linear + cross-entropy, kept as a separate layer.
+
+## Install
+
+Python 3.12 and PyTorch 2.6 or newer.
+
+```bash
+git clone https://github.com/ahmadmustafaanis/gradsmith && cd gradsmith
+pip install -e .              # plain backprop: needs only torch
+pip install -e ".[triton]"    # optional: fused kernels (Linux + NVIDIA GPU)
+```
+
+## Quick start
 
 ```python
 import gradsmith
 
-cm = gradsmith.compile(model, (tokens, targets))   # model returns a scalar loss
-loss, grads = cm.value_and_grad(tokens, targets)   # drop-in for loss.backward()
-cm.emit("raw_model.py")                            # the generated forward()/backward()
-cm.proof_status()                                  # op -> Lean theorem(s) covering it
+cm = gradsmith.compile(model, (tokens, targets))   # model(tokens, targets) returns a scalar loss
+cm.emit("raw_model.py")                            # the generated code, yours to keep
+
+loss, grads = cm.value_and_grad(tokens, targets)   # use instead of loss.backward()
+for name, p in model.named_parameters():
+    p.grad = grads[name]
+optimizer.step()
 ```
 
-## How it works
+This is what the generated backward looks like (from a Llama block):
 
+```python
+# mul_10 = rmsnorm  (raised: rmsnorm)
+mul_10__br = torch.rsqrt(add_5.pow(2).mean(-1, keepdim=True) + 1e-05)
+mul_10__bgw = d_mul_10 * p_norm_weight
+d_add_5 = mul_10__br * mul_10__bgw - (mul_10__br ** 3 / 64.0) * add_5 * (mul_10__bgw * add_5).sum(-1, keepdim=True)
+d_p_norm_weight = sum_to(d_mul_10 * add_5 * mul_10__br, (64,))
+# mul_8 = swiglu  (raised: swiglu)
+mul_8__bs = torch.sigmoid(linear_4)
+d_linear_4 = d_mul_8 * linear_5 * mul_8__bs * (1.0 + linear_4 * (1.0 - mul_8__bs))
+d_linear_5 = d_mul_8 * linear_4 * mul_8__bs
 ```
-nn.Module ─torch.export─► ATen graph ─frontend─► gradsmith IR ─raise_patterns─► fused ops (RMSNorm, RoPE, SwiGLU)
-                                                                     │
-                      rules (forward + VJP template + Lean theorem) ─┴─► reverse mode ─► raw_<model>.py
+
+The header of each file lists the Lean theorem behind every op it uses. Call `cm.proof_status()` to get the same list in Python.
+
+## Fused kernels (opt in)
+
+```python
+cm = gradsmith.compile(model, (tokens, targets), kernels="triton")
 ```
 
-1. **Frontend** ([gradsmith/frontend/export.py](gradsmith/frontend/export.py)). The model is captured with `torch.export` and functionalized, with no decompositions. Each ATen op with a rule becomes an IR node. An op without a rule is kept as a plain ATen call, which is only allowed where no gradient has to flow through it: masks, position ids, RoPE tables, `topk` indices. If a gradient would have to cross such an op, compile fails with an error. It never silently drops a gradient.
-2. **Pattern raising** ([gradsmith/raise_patterns.py](gradsmith/raise_patterns.py)) recognises RMSNorm, RoPE and SwiGLU in the graph and replaces each with one fused node. A replacement only happens when every intermediate value is used nowhere else, so the rewritten program computes exactly the same thing.
-3. **Rules** ([gradsmith/rules/](gradsmith/rules/)): each op has a forward template, a closed-form VJP template, and the name of the Lean theorem that proves the VJP.
-4. **Reverse mode** ([gradsmith/autodiff.py](gradsmith/autodiff.py)) emits straight-line backward code. Fan-out is handled by summing cotangents, and each cotangent is freed right after its last use. The attention backward recomputes P instead of storing it, and cross-entropy uses the closed form `softmax − onehot`.
-5. **Triton kernels** ([gradsmith/kernels/](gradsmith/kernels/)): fused forward/backward kernels for RMSNorm (with an optional residual add), SwiGLU, RoPE, causal GQA flash attention, and chunked linear + cross-entropy.
+This is the same program, except that matched ops call fused kernels:
 
-Supported model families: Llama-style models (RMSNorm, SwiGLU, RoPE, GQA), nanoGPT/GPT-2 (LayerNorm, GELU, learned positions, tied weights), Llama 3 (llama3 RoPE scaling), Mistral (sliding-window attention) and Llama 4 text (MoE with top-k router and shared expert, chunked attention, NoPE layers, QK L2-norm, attention temperature tuning, complex RoPE). See [gradsmith/zoo.py](gradsmith/zoo.py).
-
-## What is proven, what is tested, what is trusted
-
-| | How |
+| op | kernel |
 |---|---|
-| **Proven (Lean 4 + Mathlib)** | Each backward rule is the true vector–Jacobian product (the adjoint of the Fréchet derivative) over ℝ. The reverse-mode interpreter computes the true gradient of any straight-line program built from proven ops (`Gradsmith.program_isVJP`). Every theorem the Python rules cite is checked to exist with Lean's `#check` (`tests/cpu/test_lean_link.py`). |
-| **Proven only pointwise** | `rsqrt` (where x > 0) and `div` (where b ≠ 0). These are not part of the program-level theorem. Inside RMSNorm, the input to rsqrt is `mean(x²) + eps > 0`. |
-| **Not proven** | Complex numbers in Llama 4's RoPE (`view_as_complex`, `view_as_real`, complex `mul`): the Lean tensors are real-valued. Ops without a rule run only where no gradient flows. |
-| **Tested, not proven** | Floating point. The generated code and the Triton kernels are compared with autograd (in float64 to about 1e-15), with finite differences (no autograd involved), with float64 references (kernels must stay within 2× PyTorch's own error), and by mutation testing. |
-| **Trusted** | The Lean kernel and Mathlib. `torch.export`. The Python→ATen templates: each rule's Python text is matched to its Lean statement by tests (autograd, finite differences, mutations), not by proof. Lean's `erf` is defined as the textbook integral; that it matches `torch.erf` is assumed, not proved. |
+| RMSNorm, RoPE, SwiGLU | Triton, forward + backward |
+| causal attention (GQA) | Triton flash attention; a mask that isn't causal falls back to plain code |
+| final linear + cross-entropy | Triton, chunked, never materialises the full logits |
+| LayerNorm, GELU | PyTorch's own fused ATen kernels |
 
-## Verification results
+`gradsmith.generate(model, inputs, kernels="triton")` returns the source without running it, so you can generate on any machine.
 
-All numbers below were produced on 2026-12-18. The raw data is in [results/verification.json](results/verification.json); regenerate the tables with `python scripts/render_results.py`.
+## Examples
 
-### 1. Real models: generated backward vs PyTorch autograd
+| file | what it shows | needs |
+|---|---|---|
+| [`examples/01_plain_backprop.py`](examples/01_plain_backprop.py) | generate, save, train 5 steps, compare with autograd | CPU |
+| [`examples/02_huggingface.py`](examples/02_huggingface.py) | a Hugging Face Llama, and the Lean theorem behind each op | CPU, `transformers` |
+| [`examples/03_fused_kernels.py`](examples/03_fused_kernels.py) | plain vs fused vs eager step time | NVIDIA GPU |
 
-For each model, gradsmith compiles the model's *official* code (Karpathy's nanoGPT `model.py`, or Hugging Face `transformers`) from its `torch.export` graph. The generated raw backward is then compared with `torch.autograd.grad` on every parameter.
+**Tested architectures:** Llama 3 (incl. RoPE scaling), Mistral (sliding window), Llama 4 text (MoE, chunked attention, QK-norm) and GPT-2 / nanoGPT (LayerNorm, GELU, tied weights). Models are traced through `torch.export`. If an op has no rule and a gradient must flow through it, compile fails with an error; it never silently drops a gradient.
 
-- **Error metric:** ‖g_gradsmith − g_autograd‖ / ‖g_autograd‖ for each parameter tensor. The tables show the worst and the median over all parameters.
-- **Fused ops recovered:** RMSNorm, RoPE and SwiGLU nodes rebuilt from the ATen graph.
-- **Lean coverage:** the share of differentiable graph nodes whose rule cites a Lean theorem.
+## Is it correct?
 
-**Official architecture code, reduced size, random weights** (tayer, NVIDIA RTX A6000, torch 2.6.0+cu124, transformers 5.27.1, 2026-12-18)
+| | how |
+|---|---|
+| **Proven** (Lean 4 + Mathlib, 52 theorems, no `sorry`) | Every rule's backward is the adjoint of the true derivative over ℝ. Reverse mode over any graph built from proven ops gives the true gradient. |
+| **Tested** | Floating point and kernels: 151 CPU tests and 21 GPU tests. They check against autograd, finite differences and float64 references, and 133/133 deliberately broken rules are caught. |
+| **Real models** | GPT-2, Llama 3.2 1B and Mistral 7B weights match autograd to about 5e-6 in fp32. |
+| **Not covered** | Llama 4's complex-number RoPE has no proof. Cross-entropy proofs assume no ignored targets. The kernels themselves are tested, not proven. |
 
-| model | dtype | device | params | fused ops recovered | max rel. grad error | median | Lean coverage |
-|---|---|---|---|---|---|---|---|
-| llama3 | float64 | cpu | 74.2K | rope×4, swiglu×2 | 1.3e-07 | 7.0e-08 | 100% |
-| llama3 | float32 | cuda | 74.2K | rmsnorm×5, rope×4, swiglu×2 | 7.2e-07 | 5.9e-07 | 100% |
-| llama4 | float64 | cpu | 191.7K | swiglu×6 | 1.2e-07 | 6.0e-08 | 96% (not: mul, view_as_complex, view_as_real) |
-| llama4 | float32 | cuda | 191.7K | rmsnorm×9, swiglu×6 | 1.8e-06 | 9.6e-07 | 94% (not: mul, view_as_complex, view_as_real) |
-| mistral | float64 | cpu | 70.1K | rope×4, swiglu×2 | 1.1e-07 | 8.5e-08 | 100% |
-| mistral | float32 | cuda | 70.1K | rmsnorm×5, rope×4, swiglu×2 | 1.8e-06 | 1.4e-06 | 100% |
-| nanogpt | float64 | cpu | 108.4K | — | 2.9e-15 | 9.6e-16 | 100% |
-| nanogpt | float32 | cuda | 108.4K | — | 1.2e-06 | 3.6e-07 | 100% |
+## Speed
 
-**Real checkpoints** (tayer, NVIDIA RTX A6000, torch 2.6.0+cu124, transformers 5.27.1, 2026-12-18)
+One training step (forward + backward) on an RTX A6000, in milliseconds (lower is better):
 
-| model | params | tokens | dtype / device | max rel. grad error | median | |Δloss| | gradsmith step | autograd step | Lean coverage |
-|---|---|---|---|---|---|---|---|---|---|
-| nanoGPT + GPT-2 124M weights | 124.4M | 4×256 | float32 / cuda | 5.4e-06 | 1.2e-06 | 0.0e+00 | 0.073 s | 0.049 s | 100% |
-| Llama 3.2 1B | 1.24B | 2×256 | float32 / cuda | 4.6e-06 | 1.7e-06 | 0.0e+00 | 0.239 s | 0.224 s | 100% |
-| Mistral 7B v0.1 (first 4 layers) | 1.13B | 2×256 | float32 / cuda | 4.7e-06 | 2.0e-06 | 9.5e-07 | 0.158 s | 0.152 s | 100% |
-| Llama 4 Scout dimensions (1 MoE layer, random weights) | 4.27B | 1×40 | float32 / cpu | 1.0e-06 | 6.0e-07 | 0.0e+00 | 6.234 s | 6.199 s | 94% (not: mul, view_as_complex, view_as_real) |
+| model | dtype | eager | torch.compile | gradsmith plain | gradsmith + kernels |
+|---|---|---|---|---|---|
+| GPT-2 124M, 8×1024 | bf16 | 101 | **85** | 365 | 115 |
+| Llama 3.2 1B, 4×1024 | bf16 | 417 | 365 | 666 | **353** |
+| Mistral 7B (4 layers), 2×2048 | bf16 | 277 | 360 | 421 | **247** |
+| Llama 4 Scout (1 MoE layer), 1×2048 | bf16 | **438** | failed | 515 | 525 |
 
-- nanoGPT + GPT-2 124M weights: openai-community/gpt2, full model
-- Llama 3.2 1B: meta-llama/Llama-3.2-1B, full model (16 layers, tied embeddings)
-- Mistral 7B v0.1 (first 4 layers): mistralai/Mistral-7B-v0.1 weights, truncated to 4 of 32 layers to fit fp32 + 2 grad copies
-- Llama 4 Scout dimensions (1 MoE layer, random weights): weights gated (no access); Scout config: d=5120, 16 experts + shared, vocab 202048, chunked attention (chunk 16 < seq 40); CPU fp32 for memory
-
-How to read these numbers:
-- **fp32 runs agree to about 1e-6 relative.** That is the expected disagreement between two different but equally valid fp32 evaluation orders.
-- **nanoGPT in fp64 agrees to 3e-15**, i.e. to machine precision.
-- **The Hugging Face models in fp64 agree to about 1e-7.** That ceiling is set by the models themselves: HF's RMSNorm and loss upcast to `float32` internally, so even an fp64 model runs those ops in fp32, for both autograd and gradsmith. The same casts also stop the RMSNorm pattern from being recognised in fp64.
-- **The models were deleted afterwards.** The weights were downloaded to a scratch disk on the GPU box and removed once the runs finished.
-- **No Llama 4 checkpoint was tested.** Llama 4 weights are gated and this account has no access. Llama 4 was verified with the official `transformers` implementation instead: once at small size with every feature enabled (MoE router, shared expert, chunked attention, NoPE layers, QK-norm, temperature tuning, complex RoPE), and once at full Scout layer dimensions with random weights.
-- **Mistral 7B was truncated to its first 4 layers.** Its real weights in fp32, plus two full gradient copies, don't fit in 48 GB. The remaining layers are identical in structure.
-- **Speed:** step times compare gradsmith's *raw PyTorch* backward with eager autograd. They are about equal, except on GPT-2, where per-op Python overhead dominates at this size. The fused Triton kernels below are where the speed comes from; they are not yet wired into the generated code.
-
-### 2. Lean 4 + Mathlib proofs
-
-`cd lean && lake build && ./scripts/check_no_sorry.sh` → **51 theorems, no `sorry`/`admit`, no new axioms.** `#print axioms` shows only `propext`, `Classical.choice` and `Quot.sound`. Proved:
-- **Per-op VJP rules:** linear, matmul, bmm, add, mul, scale, SiLU, SwiGLU, GELU (erf and tanh), embedding, RMSNorm, LayerNorm, RoPE, masked softmax, attention, GQA, cross-entropy and scatter. Plus gather/scatter for all layout ops, and rsqrt/div pointwise on their domains.
-- **Whole programs:** reverse-mode soundness for any straight-line program built from these ops (`Gradsmith.program_isVJP`, `Gradsmith.program_hasGradientAt`).
-
-### 3. Test suite (CPU, `uv run pytest`)
-
-**135 passed.** The tests cover:
-- **Each rule in isolation:** float64 vs autograd (tolerance 1e-10) *and* vs central finite differences of the generated forward (no autograd involved).
-- **Property-based (Hypothesis):** whole tiny-Llama configs varying layers, GQA ratios, tied embeddings, seq len 1 and ignored targets. Plus fused vs unfused and float32 vs float64.
-- **Each zoo architecture:** official code, fp64 and fp32.
-- **A golden snapshot** of the generated code.
-- **A Lean link test:** every theorem name the Python rules cite is resolved by Lean itself.
-- **Mutation testing: 134 / 134 mutants killed.** Every VJP rule is broken in many small ways: negate or scale a cotangent, flip a sign, shift the causal mask, change an exponent, drop a transpose. Each broken version must be caught by the checks. A control test checks that an unchanged rule is *not* flagged.
-
-### 4. Fused Triton kernels (RTX A6000)
-
-`scripts/remote_run.sh python -m pytest tests/gpu` → **9 passed.** Each kernel's error against a float64 reference must be at most 2× eager PyTorch's own error at the same dtype (fp32 and bf16). Hypothesis sweeps vary the shapes (non-powers of 2, seq len 1, GQA 1/2/4, head dim 64/128).
-
-bf16, forward + backward (`python bench/kernels.py`):
-
-| kernel | shape | eager | torch.compile | gradsmith | vs eager | vs compile |
-|---|---|---|---|---|---|---|
-| rmsnorm | 8192×4096 | 6.37 ms | 0.73 ms | 0.53 ms | 12.1× | 1.39× |
-| add + rmsnorm | 8192×4096 | 7.15 ms | 1.20 ms | 0.81 ms | 8.9× | 1.48× |
-| swiglu | 8192×11008 | 3.70 ms | 2.11 ms | 2.11 ms | 1.75× | 1.00× |
-| rope | q 4×32×2048×128 + k | 3.27 ms | 0.52 ms | 0.53 ms | 6.2× | 0.97× |
-| attention (causal GQA) | B4 H32/8 S2048 D128 | 6.67 ms | 6.58 ms | 6.80 ms | 0.98× | 0.97× |
-| linear + cross-entropy | 8192×4096, V=32000 | 56.6 ms | 53.1 ms | 58.9 ms | 0.96× | 0.90× |
-
-Attention uses about 3× less peak memory than eager/SDPA (162 vs 546 MB) and is on par in speed with SDPA's FlashAttention-2.
-
-## Reproduce
-
-```bash
-uv sync --all-groups                                   # torch, pytest, hypothesis, transformers
-git clone https://github.com/karpathy/nanoGPT third_party/nanoGPT
-uv run pytest                                          # CPU suite (~1 min)
-cd lean && lake exe cache get && lake build && ./scripts/check_no_sorry.sh
-scripts/remote_setup.sh                                # GPU box: venv with torch+triton
-scripts/remote_run.sh python -m pytest tests/gpu -q
-scripts/remote_run.sh env HF_HUB_CACHE=/path/with/space python scripts/verify_models.py --suite small
-scripts/remote_run.sh env HF_HUB_CACHE=/path/with/space python scripts/verify_models.py --suite pretrained
-```
+How to read this:
+- **Plain code** is slower than eager: it calls the same PyTorch ops without autograd's fused native kernels. Its value is code you can read and check.
+- **With kernels**, it is 1.12–1.18× faster than eager on Llama and Mistral, about equal to `torch.compile` on Llama, and slower on GPT-2 and Llama 4's MoE. There's no MoE kernel yet.
+- **Precision:** fp32 numbers, memory use and per-model gradient checks are in [results/](results/).
+- **One known gap:** on Llama 3.2 1B in bf16, the RMSNorm weight gradients have up to 2.8× eager's bf16 error. Every other gradient stays within 2×.
 
 ## Limitations
 
-- The generated code calls PyTorch ops. The Triton kernels exist and are tested, but `compile()` does not emit them yet.
-- No per-model Lean proof is generated yet. The model is covered by `program_isVJP` together with the per-op theorems; a generated `Model.lean` that instantiates it for the exact graph is still to do.
-- Static shapes only. No dropout during training (p must be 0, or the model in eval mode). Cross-entropy supports `reduction="mean"` only.
+- **Shapes:** static only; the code is generated for the example inputs' shapes.
+- **Training features:** no dropout during training; cross-entropy with `reduction="mean"` only.
+- **Lean proofs:** a proof is per op plus a generic graph theorem. No `Model.lean` is generated for each specific model yet.
 
+## Development
+
+```bash
+uv sync --all-groups && uv run pytest                      # CPU suite, ~1 min
+cd lean && lake exe cache get && lake build && ./scripts/check_no_sorry.sh
+scripts/remote_run.sh python -m pytest tests/gpu -q        # GPU box over ssh
+scripts/remote_run.sh python scripts/bench_step.py --model llama3_1b --dtype bfloat16
+python scripts/render_results.py                           # full result tables
+```
+
+[lean/README.md](lean/README.md) explains the proof layer.

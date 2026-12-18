@@ -5,6 +5,10 @@ description = "Raw, formally-specified backprop and fused kernels generated from
 requires-python = ">=3.12,<3.13"
 dependencies = ["torch>=2.6", "numpy"]
 
+[project.optional-dependencies]
+# only the opt-in fused kernels (kernels="triton") need it; plain generated code needs torch alone
+triton = ["triton>=3.2"]
+
 [dependency-groups]
 dev = ["pytest", "hypothesis"]
 models = ["transformers>=4.57", "safetensors", "accelerate"]

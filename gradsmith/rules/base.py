@@ -8,6 +8,7 @@ in ``lean_theorem``.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -70,6 +71,19 @@ def code(x: Any) -> str:
     return repr(x)
 
 
+_ASSIGN = re.compile(r"^([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*=(?!=)")
+
+
+def assigned(lines: list[str]) -> list[str]:
+    """Names bound by the unindented assignment lines (indented lines live in their own branch)."""
+    out = []
+    for line in lines:
+        m = _ASSIGN.match(line)
+        if m:
+            out += [t.strip() for t in m.group(1).split(",")]
+    return sorted(set(out))
+
+
 def norm_dim(d: int, rank: int) -> int:
     return d + rank if d < 0 else d
 
@@ -85,6 +99,8 @@ def sum_to(expr: str, from_shape: tuple[int, ...], to_shape: tuple[int, ...]) ->
 class VJP:
     pre: list[str]  # temporaries shared by the contributions
     contribs: list[tuple[Ref, str]]  # (input, cotangent expression)
+    # temporaries to free after the node; None = every name assigned by an unindented line of pre
+    cleanup: list[str] | None = None
 
 
 class Rule:
@@ -95,6 +111,10 @@ class Rule:
     def lean_for(self, c: Ctx) -> str | None:
         """The Lean theorem covering this particular node (may depend on its attributes)."""
         return self.lean_theorem
+
+    def fwd_temps(self, c: Ctx) -> list[str]:
+        """Temporaries the forward code defines that backward may read (e.g. a kernel's rstd)."""
+        return []
 
     def diff_args(self, c: Ctx) -> list[Ref]:
         """Inputs that the VJP produces cotangents for (default: every tensor argument)."""

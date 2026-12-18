@@ -38,12 +38,26 @@ def _both_orders(args):
 
 
 def _match_rmsnorm(m: _Matcher, top: Node):
-    """mul(mul(x, rsqrt(add(mean(pow(x, 2), [-1], keepdim), eps))), w), any operand order."""
+    """mul(mul(x, rsqrt(add(mean(pow(x, 2), [-1], keepdim), eps))), w), any operand order.
+
+    Also the upcasting form used by Hugging Face models, where x enters as cast(x0, f32) and the
+    normalised value is cast back to x0's dtype before the weight: then the node is
+    rmsnorm(x0, w) with attrs["compute"] = f32, and the reference code reproduces both casts.
+    """
     if top.op != "mul":
         return None
-    for inner_ref, w in _both_orders(top.args):
+    for y_ref, w in _both_orders(top.args):
+        if not isinstance(w, Ref):
+            continue
+        back = m.node(y_ref, "cast")
+        inner_ref = back.args[0] if back is not None and "dtype" in back.attrs else y_ref
         inner = m.node(inner_ref, "mul")
-        if inner is None or not isinstance(w, Ref) or not m.sole_user(inner, top):
+        if inner is None:
+            continue
+        if back is not None and inner_ref is not y_ref:
+            if not (m.sole_user(back, top) and m.sole_user(inner, back)):
+                continue
+        elif not m.sole_user(inner, top):
             continue
         for x, r_ref in _both_orders(inner.args):
             rs = m.node(r_ref, "rsqrt")
@@ -65,7 +79,22 @@ def _match_rmsnorm(m: _Matcher, top: Node):
                 continue
             if m.shape(w) != (m.shape(x)[-1],):
                 continue
-            return Node(top.name, "rmsnorm", [x, w], {"eps": eps}, origin="raised: rmsnorm"), [pw, mean, add, rs, inner]
+            dead = [pw, mean, add, rs, inner]
+            attrs = {"eps": eps}
+            if inner_ref is not y_ref:  # cast back present: look for the matching upcast of x
+                up = m.node(x, "cast")
+                users = m.users[up.name] if up is not None else []
+                if up is None or "dtype" not in up.attrs or up.name in m.g.outputs:
+                    continue
+                if sorted(id(u) for u in users) != sorted({id(pw), id(inner)}):
+                    continue
+                x0 = up.args[0]
+                if not isinstance(x0, Ref) or m.g.values[x0.name].dtype != back.attrs["dtype"]:
+                    continue
+                attrs["compute"] = up.attrs["dtype"]
+                dead += [up, back]
+                x = x0
+            return Node(top.name, "rmsnorm", [x, w], attrs, origin="raised: rmsnorm"), dead
     return None
 
 

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 from .ir import Graph, IRError
 from .rules import Ctx, get_rule
+from .rules.base import assigned
 
 
 @dataclass
@@ -31,8 +32,6 @@ def adj(name: str) -> str:
 
 
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-
-
 def requires_grad(g: Graph, wrt: list[str]) -> set[str]:
     rg = set(wrt)
     for n in g.nodes:
@@ -69,16 +68,22 @@ def differentiate(g: Graph, wrt: list[str]) -> Backward:
         lines.append(f"# {n.name} = {n.op}  ({n.origin})")
         lines.extend(v.pre)
         for r, expr in contribs:
+            # like autograd's engine: a gradient always has its input's dtype (mixed-dtype ops,
+            # e.g. bf16 * fp32 -> fp32, would otherwise leak the wider dtype upstream)
+            in_dt, out_dt = g.values[r.name].dtype, g.values[n.name].dtype
+            if n.op != "cast" and in_dt != out_dt:
+                expr = f"({expr}).to({in_dt})"
             if r.name in has_adj:
                 lines.append(f"{adj(r.name)} = {adj(r.name)} + {expr}")
             else:
                 lines.append(f"{adj(r.name)} = {expr}")
                 has_adj.add(r.name)
-        temps = sorted({t for line in v.pre for t in _IDENT.findall(line.split("=")[0])})
+        temps = v.cleanup if v.cleanup is not None else assigned(v.pre)
         lines.append(f"del {', '.join([adj(n.name)] + temps)}")
 
-    forward_names = set(g.values)
+    forward_names = set(g.values) | {t for n in g.nodes for t in get_rule(n.op).fwd_temps(Ctx(n, g))}
     used = {tok for line in lines if not line.startswith("#") for tok in _IDENT.findall(line)}
-    saved = [name for name in g.inputs + [n.name for n in g.nodes] if name in used and name in forward_names]
+    order = g.inputs + [x for n in g.nodes for x in [n.name, *get_rule(n.op).fwd_temps(Ctx(n, g))]]
+    saved = [name for name in dict.fromkeys(order) if name in used and name in forward_names]
     grads = {w: adj(w) for w in wrt if w in has_adj}
     return Backward(lines, grads, saved, wrt, outs)

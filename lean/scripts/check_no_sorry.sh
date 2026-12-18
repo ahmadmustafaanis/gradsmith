@@ -55,6 +55,7 @@ THEOREMS=(
   Gradsmith.Rules.gqaVJP_K
   Gradsmith.Rules.gqaVJP_V
   Gradsmith.Rules.crossEntropy_isVJP
+  Gradsmith.Rules.linearCrossEntropy_isVJP
   Gradsmith.Rules.layernorm_isVJP
   Gradsmith.Rules.gelu_isVJP
   Gradsmith.Rules.geluTanh_isVJP

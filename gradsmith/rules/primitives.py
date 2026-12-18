@@ -16,7 +16,7 @@ import math
 import torch
 
 from ..ir import IRError, Ref
-from .base import VJP, Ctx, Rule, code, norm_dim, register, sum_to
+from .base import VJP, Ctx, Rule, assigned, code, norm_dim, register, sum_to
 
 # ---------------------------------------------------------------- elementwise binary
 
@@ -379,13 +379,58 @@ class Attention(Rule):
         lines.append(f"{t('P')} = torch.softmax({t('S')}, dim=-1)")
         return lines, (B, Hq, Hk, rep, T, S, D, scale)
 
+    # Triton path (attrs["kernel"], set by gradsmith.kernel_select): causal flash attention.
+    # A graph with an explicit mask checks once per mask, at run time, that it is exactly the
+    # causal pattern; otherwise both passes take the reference code below.
+    def _flag(self, c):
+        return f"{c.a(3)}__causal" if c.attrs.get("mask") else None
+
+    def _scale(self, c):
+        return c.attrs["scale"] if c.attrs["scale"] is not None else 1.0 / math.sqrt(c.shape(0)[-1])
+
+    def fwd_temps(self, c):
+        if c.attrs.get("kernel") != "triton":
+            return []
+        return [c.t("lse")] + ([self._flag(c)] if self._flag(c) else [])
+
     def fwd(self, c):
+        ref = self._ref_fwd(c)
+        if c.attrs.get("kernel") != "triton":
+            return ref
+        q, k, v = c.a(0), c.a(1), c.a(2)
+        call = f"{c.out}, {c.t('lse')} = K.attention_fwd(lastc({q}), lastc({k}), lastc({v}), {self._scale(c)!r})"
+        flag = self._flag(c)
+        if flag is None:
+            return [call]
+        T, S = c.shape(0)[2], c.shape(1)[2]
+        lines = [f"{flag} = causal_mask_ok({c.a(3)}, {T}, {S})"] if c.attrs.get("check_mask") else []
+        return lines + [f"if {flag}:", "    " + call, "else:", f"    {c.t('lse')} = None"] + ["    " + x for x in ref]
+
+    def _ref_fwd(self, c):
         lines, _ = self._setup(c, lambda s: c.t(s))
         lines.append(f"{c.out} = {c.t('P')} @ {c.t('v')}")
         lines.append(f"del {c.t('k')}, {c.t('v')}, {c.t('S')}, {c.t('P')}")
         return lines
 
     def vjp(self, c, g, need):
+        ref = self._ref_vjp(c, g, need)
+        if c.attrs.get("kernel") != "triton":
+            return ref
+        q, k, v = c.a(0), c.a(1), c.a(2)
+        dq, dk, dv = c.t("bdq"), c.t("bdk"), c.t("bdv")
+        call = (f"{dq}, {dk}, {dv} = K.attention_bwd({g}, lastc({q}), lastc({k}), lastc({v}), "
+                f"{c.out}, {c.t('lse')}, {self._scale(c)!r})")
+        contribs = [(c.ref(0), dq), (c.ref(1), dk), (c.ref(2), dv)]
+        flag = self._flag(c)
+        if flag is None:
+            return VJP([call], contribs, cleanup=[dq, dk, dv])
+        exprs = dict((r.name, e) for r, e in ref.contribs)
+        pre = [f"if {flag}:", "    " + call, "else:"] + ["    " + x for x in ref.pre]
+        pre += [f"    {t} = {exprs[r.name]}" for r, t in contribs]
+        pre.append(f"    del {', '.join(assigned(ref.pre))}")
+        return VJP(pre, contribs, cleanup=[dq, dk, dv])
+
+    def _ref_vjp(self, c, g, need):
         b = lambda s: c.t("b" + s)  # noqa: E731
         lines, (B, Hq, Hk, rep, T, S, D, scale) = self._setup(c, b)
         q = c.a(0)

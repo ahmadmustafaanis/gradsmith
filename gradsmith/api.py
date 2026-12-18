@@ -14,6 +14,7 @@ from .autodiff import Backward, differentiate
 from .codegen.python import emit
 from .frontend.export import export
 from .ir import Graph
+from .kernel_select import fuse_linear_ce, mark_triton
 from .raise_patterns import raise_patterns
 from .rules import Ctx, get_rule
 
@@ -82,11 +83,27 @@ class CompiledModel:
         return {op: sorted(ts, key=str) for op, ts in sorted(out.items())}
 
 
-def trace(model: torch.nn.Module, example_inputs: tuple, *, fuse: bool = True) -> tuple[Graph, dict[str, int]]:
-    """torch.export + cleanup + pattern raising: the IR that differentiation starts from."""
+KERNELS = (None, "reference", "triton")
+
+
+def trace(model: torch.nn.Module, example_inputs: tuple, *, fuse: bool = True, kernels: str | None = None) -> tuple[Graph, dict[str, int]]:
+    """torch.export + cleanup + pattern raising: the IR that differentiation starts from.
+
+    kernels="triton" also fuses linear + cross-entropy and marks the nodes that run as Triton
+    kernels (see gradsmith.kernel_select); the counts come back as "triton:<op>".
+    kernels="reference" does the same graph rewrite but keeps PyTorch code everywhere.
+    """
+    if kernels not in KERNELS:
+        raise ValueError(f"kernels must be one of {KERNELS}")
     graph = export(model, example_inputs)
     graph.dce()
     raised = raise_patterns(graph) if fuse else {}
+    if kernels is not None:
+        n = fuse_linear_ce(graph)
+        if n:
+            raised["linear_ce"] = n
+    if kernels == "triton":
+        raised.update({f"triton:{op}": k for op, k in mark_triton(graph).items()})
     return graph, raised
 
 
@@ -97,6 +114,19 @@ def from_graph(model: torch.nn.Module, graph: Graph, raised: dict[str, int] | No
     return CompiledModel(model, graph, bwd, emit(graph, bwd), dict(raised or {}))
 
 
-def compile(model: torch.nn.Module, example_inputs: tuple, *, fuse: bool = True) -> CompiledModel:  # noqa: A001
-    graph, raised = trace(model, example_inputs, fuse=fuse)
+def generate(model: torch.nn.Module, example_inputs: tuple, *, fuse: bool = True, kernels: str | None = None) -> str:
+    """The generated forward()/backward() source, without executing it.
+
+    Default: plain PyTorch, a file that needs nothing but torch. kernels="triton": the same
+    program calling gradsmith's fused kernels where they apply. Generating either works on any
+    machine (no GPU or triton needed); running the kernel variant needs both.
+    """
+    graph, _ = trace(model, example_inputs, fuse=fuse, kernels=kernels)
+    graph = copy.deepcopy(graph)
+    return emit(graph, differentiate(graph, [v.name for v in graph.params()]))
+
+
+def compile(model: torch.nn.Module, example_inputs: tuple, *, fuse: bool = True, kernels: str | None = None) -> CompiledModel:  # noqa: A001
+    """Plain PyTorch backprop by default; kernels="triton" opts in to the fused kernels (CUDA)."""
+    graph, raised = trace(model, example_inputs, fuse=fuse, kernels=kernels)
     return from_graph(model, graph, raised)

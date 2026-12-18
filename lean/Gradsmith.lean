@@ -15,6 +15,8 @@ import Gradsmith.Rules.RoPE
 import Gradsmith.Rules.Softmax
 import Gradsmith.Rules.Attention
 import Gradsmith.Rules.CrossEntropy
+import Gradsmith.Spec.LinearCrossEntropy
+import Gradsmith.Rules.LinearCrossEntropy
 import Gradsmith.Spec.LayerNorm
 import Gradsmith.Spec.Gelu
 import Gradsmith.Spec.Pointwise

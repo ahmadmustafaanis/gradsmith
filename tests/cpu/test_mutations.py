@@ -44,8 +44,9 @@ def _workloads():
     loads.append((lambda: TinyLlama(LlamaConfig(vocab_size=11, dim=16, n_heads=4, n_kv_heads=2, ffn_dim=12, n_layers=1, tie_embeddings=True)), (tok, tgt)))
     by_op = defaultdict(list)
     for key, (make, inputs) in enumerate(loads):
-        for fuse in (True, False):
-            graph, _ = gradsmith.api.trace(make().double(), inputs, fuse=fuse)
+        for fuse in (True, False, "linear_ce"):
+            kw = dict(fuse=True, kernels="reference") if fuse == "linear_ce" else dict(fuse=fuse)
+            graph, _ = gradsmith.api.trace(make().double(), inputs, **kw)
             for op in {n.op for n in graph.nodes}:
                 by_op[op].append((make, inputs, fuse, key))
     return by_op
@@ -115,7 +116,8 @@ def _source(rule, workloads):
     from .helpers import _TRACE_CACHE
 
     if (key, fuse) not in _TRACE_CACHE:
-        _TRACE_CACHE[(key, fuse)] = gradsmith.api.trace(make().double(), inputs, fuse=fuse)
+        kw = dict(fuse=True, kernels="reference") if fuse == "linear_ce" else dict(fuse=fuse)
+        _TRACE_CACHE[(key, fuse)] = gradsmith.api.trace(make().double(), inputs, **kw)
     return gradsmith.api.from_graph(make().double(), *_TRACE_CACHE[(key, fuse)]).source
 
 

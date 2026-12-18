@@ -1,0 +1,296 @@
+{
+ "rows": [
+  {
+   "model": "gpt2",
+   "label": "GPT-2 124M (nanoGPT code)",
+   "note": "openai-community/gpt2 weights",
+   "dtype": "float32",
+   "batch": 8,
+   "seq": 1024,
+   "params": 124439808,
+   "compile_s_triton": 1.5129057349986397,
+   "kernels": {
+    "aten_layernorm": 25,
+    "attention": 12,
+    "aten_gelu": 12,
+    "linear_ce": 1
+   },
+   "causal_mask_flags": [],
+   "loss_triton": 12.038782119750977,
+   "compile_s_gradsmith": 1.2208292980212718,
+   "loss_gradsmith": 12.038780212402344,
+   "loss_eager": 12.038779258728027,
+   "max_rel_err_vs_eager_triton": 0.00013831586693413556,
+   "median_rel_err_vs_eager_triton": 2.0890341147605795e-05,
+   "max_rel_err_vs_eager_gradsmith": 4.739912583318073e-06,
+   "median_rel_err_vs_eager_gradsmith": 1.288804753585282e-06,
+   "step_ms": {
+    "eager": 391.8244849774055,
+    "gradsmith": 709.1669104993343,
+    "triton": 504.8770564899314,
+    "compile": 385.1710075105075
+   },
+   "peak_mb": {
+    "eager": 9373.6650390625,
+    "gradsmith": 12797.6962890625,
+    "triton": 5981.10205078125,
+    "compile": 7808.38427734375
+   }
+  },
+  {
+   "model": "gpt2",
+   "label": "GPT-2 124M (nanoGPT code)",
+   "note": "openai-community/gpt2 weights",
+   "dtype": "bfloat16",
+   "batch": 8,
+   "seq": 1024,
+   "params": 124439808,
+   "compile_s_triton": 1.5995347499847412,
+   "kernels": {
+    "aten_layernorm": 25,
+    "attention": 12,
+    "aten_gelu": 12,
+    "linear_ce": 1
+   },
+   "causal_mask_flags": [],
+   "loss_triton": 12.0,
+   "compile_s_gradsmith": 1.2414362939889543,
+   "loss_gradsmith": 12.0,
+   "loss_eager": 12.0,
+   "bf16_err_ratio_max_triton": 1.9336670529701951,
+   "bf16_err_ratio_median_triton": 0.8694872477807145,
+   "bf16_worst_param_triton": "model.transformer.ln_f.bias",
+   "bf16_err_ratio_max_gradsmith": 1.385895372730447,
+   "bf16_err_ratio_median_gradsmith": 0.8782907757729672,
+   "bf16_worst_param_gradsmith": "model.transformer.h.11.ln_2.weight",
+   "step_ms": {
+    "eager": 100.68919349578209,
+    "gradsmith": 365.41567751555704,
+    "triton": 115.3086390113458,
+    "compile": 85.31119750114158
+   },
+   "peak_mb": {
+    "eager": 4692.0712890625,
+    "gradsmith": 7972.0869140625,
+    "triton": 3269.6025390625,
+    "compile": 3993.5712890625
+   }
+  },
+  {
+   "model": "llama3_1b",
+   "label": "Llama 3.2 1B",
+   "note": "meta-llama/Llama-3.2-1B weights, full model",
+   "dtype": "float32",
+   "batch": 4,
+   "seq": 1024,
+   "params": 1235814400,
+   "compile_s_triton": 3.808219014958013,
+   "kernels": {
+    "rmsnorm": 33,
+    "rope": 32,
+    "attention": 16,
+    "swiglu": 16,
+    "linear_ce": 1
+   },
+   "causal_mask_flags": [
+    true
+   ],
+   "loss_triton": 13.553142547607422,
+   "compile_s_gradsmith": 3.7270010259817354,
+   "loss_gradsmith": 13.553142547607422,
+   "loss_eager": 13.553143501281738,
+   "max_rel_err_vs_eager_triton": 4.0216244087787345e-05,
+   "median_rel_err_vs_eager_triton": 1.485630718889297e-05,
+   "max_rel_err_vs_eager_gradsmith": 1.4731313967786264e-05,
+   "median_rel_err_vs_eager_gradsmith": 1.1249247222622216e-06,
+   "step_ms": {
+    "eager": 1867.0338629744947,
+    "gradsmith": 2079.700320959091,
+    "triton": 1824.535139487125,
+    "compile": 1721.297362993937
+   },
+   "peak_mb": {
+    "eager": 27613.0166015625,
+    "gradsmith": 21128.8291015625,
+    "triton": 18901.2744140625,
+    "compile": 14577.08349609375
+   }
+  },
+  {
+   "model": "llama3_1b",
+   "label": "Llama 3.2 1B",
+   "note": "meta-llama/Llama-3.2-1B weights, full model",
+   "dtype": "bfloat16",
+   "batch": 4,
+   "seq": 1024,
+   "params": 1235814400,
+   "compile_s_triton": 3.8210773580358364,
+   "kernels": {
+    "rmsnorm": 33,
+    "rope": 32,
+    "attention": 16,
+    "swiglu": 16,
+    "linear_ce": 1
+   },
+   "causal_mask_flags": [
+    true
+   ],
+   "loss_triton": 13.55221176147461,
+   "compile_s_gradsmith": 3.7378466129885055,
+   "loss_gradsmith": 13.551088333129883,
+   "loss_eager": 13.551995277404785,
+   "bf16_err_ratio_max_triton": 2.819629128265859,
+   "bf16_err_ratio_median_triton": 0.7074196586647625,
+   "bf16_worst_param_triton": "model.model.layers.3.input_layernorm.weight",
+   "bf16_err_ratio_max_gradsmith": 4.089777553806304,
+   "bf16_err_ratio_median_gradsmith": 1.0967844242869447,
+   "bf16_worst_param_gradsmith": "model.model.layers.2.input_layernorm.weight",
+   "step_ms": {
+    "eager": 416.5835909952875,
+    "gradsmith": 666.0372000187635,
+    "triton": 352.900920988759,
+    "compile": 365.45335297705606
+   },
+   "peak_mb": {
+    "eager": 12868.7666015625,
+    "gradsmith": 16578.5791015625,
+    "triton": 9458.8955078125,
+    "compile": 7292.83349609375
+   }
+  },
+  {
+   "model": "mistral7b_4l",
+   "label": "Mistral 7B, 4 layers",
+   "note": "Mistral-7B-v0.1 config, 4 of 32 layers, random weights",
+   "dtype": "float32",
+   "batch": 2,
+   "seq": 2048,
+   "params": 1134596096,
+   "compile_s_triton": 1.4329577940516174,
+   "kernels": {
+    "rmsnorm": 9,
+    "rope": 8,
+    "attention": 4,
+    "swiglu": 4,
+    "linear_ce": 1
+   },
+   "causal_mask_flags": [
+    true
+   ],
+   "loss_triton": 11.197287559509277,
+   "compile_s_gradsmith": 1.12509773200145,
+   "loss_gradsmith": 11.197287559509277,
+   "loss_eager": 11.197287559509277,
+   "max_rel_err_vs_eager_triton": 1.3904827028454747e-05,
+   "median_rel_err_vs_eager_triton": 8.573841114412062e-06,
+   "max_rel_err_vs_eager_gradsmith": 1.2768528904416598e-05,
+   "median_rel_err_vs_eager_gradsmith": 7.709654710197356e-06,
+   "step_ms": {
+    "eager": 1348.9762810058892,
+    "gradsmith": 1463.068775483407,
+    "triton": 1554.870338004548,
+    "compile": 1341.368646477349
+   },
+   "peak_mb": {
+    "eager": 13462.1416015625,
+    "gradsmith": 14803.1572265625,
+    "triton": 10280.2822265625,
+    "compile": 6060.1416015625
+   }
+  },
+  {
+   "model": "mistral7b_4l",
+   "label": "Mistral 7B, 4 layers",
+   "note": "Mistral-7B-v0.1 config, 4 of 32 layers, random weights",
+   "dtype": "bfloat16",
+   "batch": 2,
+   "seq": 2048,
+   "params": 1134596096,
+   "compile_s_triton": 1.4706905609928071,
+   "kernels": {
+    "rmsnorm": 9,
+    "rope": 8,
+    "attention": 4,
+    "swiglu": 4,
+    "linear_ce": 1
+   },
+   "causal_mask_flags": [
+    true
+   ],
+   "loss_triton": 11.192959785461426,
+   "compile_s_gradsmith": 1.1061013630242087,
+   "loss_gradsmith": 11.192503929138184,
+   "loss_eager": 11.192580223083496,
+   "bf16_err_ratio_max_triton": 0.8595590067948591,
+   "bf16_err_ratio_median_triton": 0.8437344230857162,
+   "bf16_worst_param_triton": "model.model.norm.weight",
+   "bf16_err_ratio_max_gradsmith": 1.3880643662037853,
+   "bf16_err_ratio_median_gradsmith": 1.3649033721703652,
+   "bf16_worst_param_gradsmith": "model.model.layers.0.input_layernorm.weight",
+   "step_ms": {
+    "eager": 276.72171997255646,
+    "gradsmith": 421.30592599278316,
+    "triton": 246.97898753220215,
+    "compile": 360.25631849770434
+   },
+   "peak_mb": {
+    "eager": 4767.1416015625,
+    "gradsmith": 7906.0947265625,
+    "triton": 5145.2119140625,
+    "compile": 3031.1416015625
+   }
+  },
+  {
+   "model": "llama4_scout_1l",
+   "label": "Llama 4 Scout, 1 MoE layer",
+   "note": "Scout config (16 experts + shared), 1 layer, random weights",
+   "dtype": "bfloat16",
+   "batch": 1,
+   "seq": 2048,
+   "params": 4271078400,
+   "compile_s_triton": 0.8982017079833895,
+   "kernels": {
+    "attention": 1,
+    "swiglu": 2,
+    "linear_ce": 1
+   },
+   "causal_mask_flags": [
+    true
+   ],
+   "loss_triton": 13.181109428405762,
+   "compile_s_gradsmith": 0.6464297760394402,
+   "loss_gradsmith": 13.179617881774902,
+   "loss_eager": 13.18091869354248,
+   "bf16_err_ratio_max_triton": 1.3091346136480337,
+   "bf16_err_ratio_median_triton": 1.1367641268176352,
+   "bf16_worst_param_triton": "model.model.layers.0.feed_forward.router.weight",
+   "bf16_err_ratio_max_gradsmith": 1.2994420462069922,
+   "bf16_err_ratio_median_gradsmith": 1.1659791710181617,
+   "bf16_worst_param_gradsmith": "model.model.layers.0.feed_forward.router.weight",
+   "errors": {
+    "compile": "NameError: name 'torch' is not defined"
+   },
+   "step_ms": {
+    "eager": 438.31433600280434,
+    "gradsmith": 514.6359580103308,
+    "triton": 525.0292615091894,
+    "compile": null
+   },
+   "peak_mb": {
+    "eager": 8335.9169921875,
+    "gradsmith": 13573.56982421875,
+    "triton": 13199.3662109375,
+    "compile": null
+   }
+  }
+ ],
+ "env": {
+  "when": "2026-12-18T23:08:39+00:00",
+  "host": "tayer",
+  "gpu": "NVIDIA RTX A6000",
+  "torch": "2.6.0+cu124",
+  "triton": "3.2.0",
+  "transformers": "5.27.1",
+  "tf32": false
+ }
+}

@@ -126,48 +126,91 @@ class LayerNorm(Rule):
     """y = x̂·w + b, x̂ = (x − μ)·r, r = (var(x) + eps)^(-1/2) over the last dim.
 
     g' = g⊙w;  dx = r·(g' − mean(g') − x̂·mean(g'⊙x̂));  dw = Σ g⊙x̂;  db = Σ g
+
+    bf16/fp16 inputs are computed in fp32 and rounded once, as torch's native layer_norm does.
+    With attrs["kernel"] == "aten" (kernels="triton"; there is no Triton LayerNorm kernel) the
+    forward and backward call ATen's fused native_layer_norm / native_layer_norm_backward.
     """
 
     op = "layernorm"
     lean_theorem = "Gradsmith.Rules.layernorm_isVJP"
 
     def _xhat(self, c, xh, r):
-        x = c.a(0)
+        x = f"{c.a(0)}.float()" if _low(c) else c.a(0)
         return [
             f"{xh} = {x} - {x}.mean(-1, keepdim=True)",
             f"{r} = torch.rsqrt({xh}.pow(2).mean(-1, keepdim=True) + {c.attrs['eps']!r})",
             f"{xh} = {xh} * {r}",
         ]
 
-    def fwd(self, c):
-        lines = self._xhat(c, c.t("xh"), c.t("r"))
-        y, i = c.t("xh"), 1
+    def _wb(self, c):
+        i, w, b = 1, None, None
         if c.attrs["weight"]:
-            y, i = f"{y} * {c.a(i)}", i + 1
+            w, i = c.a(i), i + 1
         if c.attrs["bias"]:
-            y = f"{y} + {c.a(i)}"
+            b = c.a(i)
+        return w, b
+
+    def fwd_temps(self, c):
+        return [c.t("mean"), c.t("rstd")] if c.attrs.get("kernel") else []
+
+    def fwd(self, c):
+        w, b = self._wb(c)
+        D = c.shape(0)[-1]
+        if c.attrs.get("kernel"):
+            return [f"{c.out}, {c.t('mean')}, {c.t('rstd')} = torch.ops.aten.native_layer_norm({c.a(0)}, [{D}], {w}, {b}, {c.attrs['eps']!r})"]
+        lines = self._xhat(c, c.t("xh"), c.t("r"))
+        f = (lambda t: f"{t}.float()") if _low(c) else (lambda t: t)
+        y = c.t("xh")
+        if w is not None:
+            y = f"{y} * {f(w)}"
+        if b is not None:
+            y = f"{y} + {f(b)}"
+        if _low(c):
+            y = f"({y}).to({c.a(0)}.dtype)"
         return lines + [f"{c.out} = {y}", f"del {c.t('xh')}, {c.t('r')}"]
 
     def vjp(self, c, g, need):
+        w, b = self._wb(c)
+        if c.attrs.get("kernel"):
+            D = c.shape(0)[-1]
+            dx, dw, db = c.t("bdx"), c.t("bdw"), c.t("bdb")
+            mask = [True, w is not None, b is not None]
+            call = (f"{dx}, {dw}, {db} = torch.ops.aten.native_layer_norm_backward({g}, {c.a(0)}, [{D}], "
+                    f"{c.t('mean')}, {c.t('rstd')}, {w}, {b}, {mask!r})")
+            out = [(c.ref(0), dx)] + [(c.ref(i + 1), t) for i, t in enumerate([t for t, m in ((dw, w), (db, b)) if m is not None])]
+            return VJP([call], out, cleanup=[dx, dw, db])
         xh, r, gp = c.t("bxh"), c.t("br"), c.t("bgp")
         lines = self._xhat(c, xh, r)
-        lines.append(f"{gp} = {g} * {c.a(1)}" if c.attrs["weight"] else f"{gp} = {g}")
-        dx = f"{r} * ({gp} - {gp}.mean(-1, keepdim=True) - {xh} * ({gp} * {xh}).mean(-1, keepdim=True))"
+        low = _low(c)
+        gf = f"{g}.float()" if low else g
+        lines.append(f"{gp} = {gf} * {w}.float()" if (w is not None and low) else f"{gp} = {gf} * {w}" if w is not None else f"{gp} = {gf}")
+        back = (lambda e, i: f"({e}).to({c.a(i)}.dtype)") if low else (lambda e, i: e)
+        dx = back(f"{r} * ({gp} - {gp}.mean(-1, keepdim=True) - {xh} * ({gp} * {xh}).mean(-1, keepdim=True))", 0)
         out = [(c.ref(0), dx)]
         i = 1
-        if c.attrs["weight"]:
-            out.append((c.ref(i), sum_to(f"{g} * {xh}", c.out_shape, c.shape(i))))
+        if w is not None:
+            out.append((c.ref(i), back(sum_to(f"{gf} * {xh}", c.out_shape, c.shape(i)), i)))
             i += 1
-        if c.attrs["bias"]:
-            out.append((c.ref(i), sum_to(g, c.out_shape, c.shape(i))))
+        if b is not None:
+            out.append((c.ref(i), back(sum_to(gf, c.out_shape, c.shape(i)), i)))
         return VJP(lines, out)
 
 
 _K_TANH = math.sqrt(2.0 / math.pi)
+_LOW = ("torch.bfloat16", "torch.float16")
+
+
+def _low(c) -> bool:
+    """bf16/fp16 input: torch's native kernel for this op computes in fp32 and rounds once."""
+    return str(c.graph.values[c.ref(0).name].dtype) in _LOW
 
 
 @register
 class Gelu(Rule):
+    """GELU (erf or tanh form). bf16/fp16 inputs are computed in fp32 and rounded once, like
+    torch's native kernel; with attrs["kernel"] == "aten" it calls ATen's gelu / gelu_backward."""
+
     op = "gelu"
     lean_theorem = "Gradsmith.Rules.gelu_isVJP"
 
@@ -175,21 +218,35 @@ class Gelu(Rule):
         return "Gradsmith.Rules.geluTanh_isVJP" if c.attrs["approximate"] == "tanh" else self.lean_theorem
 
     def fwd(self, c):
-        x = c.a(0)
+        x0 = c.a(0)
+        if c.attrs.get("kernel"):
+            return [f"{c.out} = torch.ops.aten.gelu({x0}, approximate={c.attrs['approximate']!r})"]
+        x = f"{c.t('xf')}" if _low(c) else x0
+        pre = [f"{x} = {x0}.float()"] if _low(c) else []
         if c.attrs["approximate"] == "tanh":
-            return [f"{c.out} = 0.5 * {x} * (1.0 + torch.tanh({_K_TANH!r} * ({x} + 0.044715 * {x} ** 3)))"]
-        return [f"{c.out} = 0.5 * {x} * (1.0 + torch.erf({x} * {1 / math.sqrt(2.0)!r}))"]
+            y = f"0.5 * {x} * (1.0 + torch.tanh({_K_TANH!r} * ({x} + 0.044715 * {x} ** 3)))"
+        else:
+            y = f"0.5 * {x} * (1.0 + torch.erf({x} * {1 / math.sqrt(2.0)!r}))"
+        if _low(c):
+            return pre + [f"{c.out} = ({y}).to({x0}.dtype)", f"del {x}"]
+        return [f"{c.out} = {y}"]
 
     def vjp(self, c, g, need):
-        x = c.a(0)
+        x0 = c.a(0)
+        if c.attrs.get("kernel"):
+            return VJP([], [(c.ref(0), f"torch.ops.aten.gelu_backward({g}, {x0}, approximate={c.attrs['approximate']!r})")])
+        low = _low(c)
+        x = c.t("bxf") if low else x0
+        gg = f"{g}.float()" if low else g
+        pre = [f"{x} = {x0}.float()"] if low else []
         if c.attrs["approximate"] == "tanh":
             t = c.t("bt")
-            pre = [f"{t} = torch.tanh({_K_TANH!r} * ({x} + 0.044715 * {x} ** 3))"]
-            d = f"{g} * (0.5 * (1.0 + {t}) + 0.5 * {x} * (1.0 - {t} ** 2) * {_K_TANH!r} * (1.0 + {3 * 0.044715!r} * {x} ** 2))"
-            return VJP(pre, [(c.ref(0), d)])
-        d = (f"{g} * (0.5 * (1.0 + torch.erf({x} * {1 / math.sqrt(2.0)!r})) "
-             f"+ {x} * torch.exp(-0.5 * {x} ** 2) * {1 / math.sqrt(2 * math.pi)!r})")
-        return VJP([], [(c.ref(0), d)])
+            pre.append(f"{t} = torch.tanh({_K_TANH!r} * ({x} + 0.044715 * {x} ** 3))")
+            d = f"{gg} * (0.5 * (1.0 + {t}) + 0.5 * {x} * (1.0 - {t} ** 2) * {_K_TANH!r} * (1.0 + {3 * 0.044715!r} * {x} ** 2))"
+        else:
+            d = (f"{gg} * (0.5 * (1.0 + torch.erf({x} * {1 / math.sqrt(2.0)!r})) "
+                 f"+ {x} * torch.exp(-0.5 * {x} ** 2) * {1 / math.sqrt(2 * math.pi)!r})")
+        return VJP(pre, [(c.ref(0), f"({d}).to({x0}.dtype)" if low else d)])
 
 
 @register

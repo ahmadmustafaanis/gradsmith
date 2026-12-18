@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 DATA = Path(__file__).resolve().parents[1] / "results" / "verification.json"
+STEP = Path(__file__).resolve().parents[1] / "results" / "step_bench.json"
 
 
 def _params(n):
@@ -61,5 +62,56 @@ def render() -> str:
     return "\n".join(out) + "\n"
 
 
+def _ms(x):
+    return f"{x:.0f} ms" if x is not None else "failed"
+
+
+def _vs(base, x):
+    return f"{base / x:.2f}×" if base and x else "—"
+
+
+def render_step() -> str:
+    """results/step_bench.json: full forward + backward step, four variants."""
+    data = json.loads(STEP.read_text())
+    env = data["env"]
+    out = [
+        f"Forward + backward, no optimizer step ({env['gpu']}, torch {env['torch']}, triton {env['triton']}, "
+        f"TF32 off; median of 10 steps after 2 warm-up steps).",
+        "",
+        "| model | dtype | batch × seq | eager | torch.compile | gradsmith (PyTorch ops) | gradsmith + kernels | "
+        "kernels vs eager | kernels vs compile | peak MB eager / compile / kernels |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    order = {m: i for i, m in enumerate(["gpt2", "llama3_1b", "mistral7b_4l", "llama4_scout_1l"])}
+    rows = sorted(data["rows"], key=lambda r: (order.get(r["model"], 9), r["dtype"] != "float32"))
+    for r in rows:
+        t, m = r["step_ms"], r["peak_mb"]
+        mem = " / ".join(f"{m[k]:.0f}" if m[k] else "—" for k in ("eager", "compile", "triton"))
+        out.append(
+            f"| {r['label']} | {r['dtype']} | {r['batch']}×{r['seq']} | {_ms(t['eager'])} | {_ms(t['compile'])} | "
+            f"{_ms(t['gradsmith'])} | {_ms(t['triton'])} | {_vs(t['eager'], t['triton'])} | "
+            f"{_vs(t['compile'], t['triton'])} | {mem} |"
+        )
+    out += ["", "Gradient check of the kernel variant in the same runs:", "",
+            "| model | dtype | kernels used | check | result |", "|---|---|---|---|---|"]
+    for r in rows:
+        k = ", ".join(f"{a}×{b}" for a, b in sorted(r["kernels"].items()))
+        if r["dtype"] == "float32":
+            chk, res = "max rel. error vs eager autograd", f"{r['max_rel_err_vs_eager_triton']:.1e}"
+        elif "bf16_err_ratio_max_triton" in r:
+            chk = "error vs fp32 reference ÷ eager bf16's error (max / median)"
+            res = f"{r['bf16_err_ratio_max_triton']:.2f} / {r['bf16_err_ratio_median_triton']:.2f}"
+        else:
+            chk, res = "max rel. difference vs eager bf16 (fp32 reference did not fit)", f"{r['max_rel_diff_vs_eager_bf16_triton']:.1e}"
+        out.append(f"| {r['label']} | {r['dtype']} | {k} | {chk} | {res} |")
+    errs = [f"- {r['label']} {r['dtype']}, {v}: {e}" for r in rows for v, e in r.get("errors", {}).items()]
+    if errs:
+        out += ["", "Variants that failed to run:", "", *errs]
+    out += ["", *sorted({f"- {r['label']}: {r['note']}" for r in rows})]
+    return "\n".join(out) + "\n"
+
+
 if __name__ == "__main__":
     print(render())
+    if STEP.exists():
+        print(render_step())

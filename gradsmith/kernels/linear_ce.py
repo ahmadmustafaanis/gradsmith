@@ -1,8 +1,8 @@
 """Fused linear + cross-entropy (mean over N tokens) that never materializes [N × vocab].
 
     logits = h Wᵀ                         h [N, Dm], W [V, Dm]
-    loss   = (1/N) Σ_i (lse_i − logits_i[t_i])
-    dlogits = (softmax(logits) − onehot(t)) / N
+    loss   = (1/n) Σ_{i valid} (lse_i − logits_i[t_i])      n = #{i : t_i != ignore_index}
+    dlogits = valid_i · (softmax(logits) − onehot(t)) / n   (torch's reduction="mean" semantics)
     dh = dlogits W,  dW = dlogitsᵀ h
 
 Tokens are processed in chunks of C rows. Per chunk: the logits GEMM runs on cuBLAS, then one
@@ -31,7 +31,7 @@ import triton.language as tl
 
 @triton.jit
 def _ce_rows_kernel(
-    LOGITS, stride_l, TARGET, LOSS, V, inv_n,
+    LOGITS, stride_l, TARGET, LOSS, V, INV_N, IGNORE,
     COMPUTE_GRAD: tl.constexpr, BLOCK_V: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
@@ -51,9 +51,13 @@ def _ce_rows_kernel(
     # Keep lse = m + log_sum split: forming m + log_sum first would round it to ulp(|m|), and
     # loss = lse − x_t and p_t − 1 cancel exactly that when the target is (nearly) the max.
     log_sum = tl.log(tl.sum(l_vec * tl.exp(m_vec - m), 0))
-    t = tl.load(TARGET + row).to(tl.int64)
+    t_raw = tl.load(TARGET + row).to(tl.int64)
+    valid = t_raw != IGNORE
+    t = tl.where(valid, t_raw, 0)
     xt = tl.load(base + t).to(tl.float32)
-    tl.store(LOSS + row, (m - xt) + log_sum)
+    tl.store(LOSS + row, tl.where(valid, (m - xt) + log_sum, 0.0))
+    # 1/n_valid lives in device memory, so no host sync is needed to count the valid rows
+    inv_n = tl.where(valid, tl.load(INV_N), 0.0)
     if COMPUTE_GRAD:
         for start in range(0, V, BLOCK_V):
             offs = start + offs0
@@ -73,6 +77,7 @@ def linear_ce_fwd(
     targets: torch.Tensor,
     compute_grad: bool = True,
     chunk_bytes: int = 256 << 20,
+    ignore_index: int = -100,
 ):
     """Returns (loss fp32 scalar, dh, dW) — dh, dW are None when ``compute_grad`` is False."""
     assert h.dim() == 2 and w.dim() == 2 and h.shape[1] == w.shape[1] and h.dtype == w.dtype
@@ -85,6 +90,15 @@ def linear_ce_fwd(
     C = _chunk_rows(N, V, h.element_size(), chunk_bytes)
     n_chunks = triton.cdiv(N, C)
     loss_rows = torch.empty((N,), dtype=torch.float32, device=h.device)
+    # like torch: all-ignored gives 0/0 = nan
+    inv_n = 1.0 / (targets != ignore_index).sum().to(torch.float32).reshape(1)
+    # The gradient scale is rounded to the dtype dlogits are stored in (as eager's bf16 nll grad
+    # is). Then the target entry -(1 - p_t)·c rounds back to about -c and every row of dlogits
+    # still sums to ~0. With an exact fp32 1/n, that entry rounds the same way in every row, so
+    # all rows share a row-sum error, which puts a bias along the mean embedding into every row
+    # of dh (3× eager's gradient error on GPT-2; see test_linear_ce_no_coherent_bias).
+    # The loss keeps the exact 1/n.
+    inv_n_grad = inv_n.to(h.dtype).to(torch.float32)
     logits_buf = torch.empty((C, V), dtype=h.dtype, device=h.device)
     dh = dw = dw_acc = None
     if compute_grad:
@@ -98,7 +112,7 @@ def linear_ce_fwd(
         logits = logits_buf[: e - s]
         torch.matmul(h[s:e], wT, out=logits)
         _ce_rows_kernel[(e - s,)](
-            logits, logits.stride(0), targets[s:e], loss_rows[s:e], V, 1.0 / N,
+            logits, logits.stride(0), targets[s:e], loss_rows[s:e], V, inv_n_grad, ignore_index,
             COMPUTE_GRAD=compute_grad, BLOCK_V=block_v, num_warps=8,
         )
         if compute_grad:
@@ -113,7 +127,7 @@ def linear_ce_fwd(
     if dw_acc is not None:
         dw = dw_acc.to(w.dtype)
         del dw_acc
-    loss = loss_rows.sum() / N
+    loss = loss_rows.sum() * inv_n[0]
     return loss, dh, dw
 
 
