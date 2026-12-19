@@ -52,6 +52,34 @@ d_linear_5 = d_mul_8 * linear_4 * mul_8__bs
 
 The header of each file lists the Lean theorem behind every op it uses. Call `cm.proof_status()` to get the same list in Python.
 
+## Check your own backward
+
+Wrote a backward pass by hand, or had an agent write it? Check it against gradsmith:
+
+```python
+def forward_backward(params, tokens, targets):   # params: {name: tensor}, no autograd inside
+    ...
+    return loss, grads                           # grads: {name: tensor}
+
+print(gradsmith.check(forward_backward, model, (tokens, targets)))
+```
+
+It compares every gradient with gradsmith's reference in float64, over several random parameter
+draws, and runs finite differences on your own code. If something is wrong, it names the line:
+
+```
+gradsmith.check: WRONG  (4/11 gradients match, 3 random trials, float64)
+  wrong gradients:
+    blocks.1.w1.weight [64, 32]: wrong, rel. error 4.5e-01, finite differences 1.8e+00 at [10, 20]: yours 0.0349377, true -0.0312472
+    ...
+  the bug is in one of these lines (values feeding only wrong gradients):
+    mlp_lm.py:117  da = dh * b * s * (1 + (1 - s))
+    mlp_lm.py:120  grads[f"blocks.{i}.w1.weight"] = da.reshape(B * T, -1).T @ n.reshape(B * T, -1)
+```
+
+[`gradsmith/examples/mlp_lm.py`](gradsmith/examples/mlp_lm.py) has a hand-written example.
+A Lean mode (`lean=True`) that proves your backward correct, not just tests it, is in progress.
+
 ## Fused kernels (opt in)
 
 ```python
@@ -84,7 +112,7 @@ This is the same program, except that matched ops call fused kernels:
 | | how |
 |---|---|
 | **Proven** (Lean 4 + Mathlib, 52 theorems, no `sorry`) | Every rule's backward is the adjoint of the true derivative over ℝ. Reverse mode over any graph built from proven ops gives the true gradient. |
-| **Tested** | Floating point and kernels: 151 CPU tests and 21 GPU tests. They check against autograd, finite differences and float64 references, and 133/133 deliberately broken rules are caught. |
+| **Tested** | Floating point and kernels: 163 CPU tests and 21 GPU tests. They check against autograd, finite differences and float64 references, and 133/133 deliberately broken rules are caught. |
 | **Real models** | GPT-2, Llama 3.2 1B and Mistral 7B weights match autograd to about 5e-6 in fp32. |
 | **Not covered** | Llama 4's complex-number RoPE has no proof. Cross-entropy proofs assume no ignored targets. The kernels themselves are tested, not proven. |
 
