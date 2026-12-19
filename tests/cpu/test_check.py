@@ -103,3 +103,61 @@ def test_autograd_inside_is_not_allowed():
 
     with pytest.raises(RuntimeError):
         gradsmith.check(fb, MLPLM(), _inputs())
+
+
+# ------------------------------------------------------------------ lean=True
+
+from gradsmith.check_lean import LEAN_DIR  # noqa: E402
+
+
+def _lean_ready() -> bool:
+    import shutil
+
+    lake = shutil.which("lake") or Path.home() / ".elan/bin/lake"
+    return Path(lake).exists() and (LEAN_DIR / ".lake/build/lib/lean/Gradsmith/Check/Program.olean").exists()
+
+
+lean = pytest.mark.skipif(not _lean_ready(), reason="needs Lean and a built lean/ project (lake build)")
+
+
+@lean
+def test_lean_proves_the_hand_written_backward():
+    rep = gradsmith.check(forward_backward, MLPLM(), _inputs(), lean=True)
+    assert rep.lean.proven, str(rep)
+    assert bool(rep) and "CORRECT and PROVEN" in str(rep)
+    assert len(rep.lean.segments) == 16
+    assert "theorem grad_correct" in rep.lean.file.read_text()
+
+
+@lean
+def test_lean_proves_a_differently_factored_backward():
+    fb = _mutant("dx = r * gw - x * (r ** 3) * (gw * x).mean(-1, keepdim=True)",
+                 "dx = r * (gw - x * (r * r) * (gw * x).mean(-1, keepdim=True))")
+    rep = gradsmith.check(fb, MLPLM(), _inputs(), lean=True)
+    assert rep.lean.proven, str(rep)
+
+
+@lean
+def test_lean_rejects_a_bug_the_numeric_check_cannot_see():
+    # the branch never fires on these inputs, so every number matches; the math is still wrong
+    old, new = "db = dh * a * s", "db = torch.where(a > 50, torch.zeros_like(a), dh * a * s)"
+    rep = gradsmith.check(_mutant(old, new), MLPLM(), _inputs(), lean=True)
+    assert rep.ok and not bool(rep), str(rep)
+    assert rep.lean.status == "not proven"
+    failed = [(s.op, s.forward_ok, s.backward_ok) for s in rep.lean.segments if not (s.forward_ok and s.backward_ok)]
+    assert failed == [("swiglu", True, False), ("swiglu", True, False)], failed
+    bug_line = SRC[: SRC.index(old)].count("\n") + 1
+    assert all(bug_line in {ln for _, ln in s.user_lines} for s in rep.lean.segments if s.backward_ok is False)
+    assert "NOT PROVEN" in str(rep)
+
+
+def test_lean_is_skipped_when_the_numbers_are_wrong():
+    rep = gradsmith.check(_mutant("dx = r * gw - x", "dx = r * gw + x"), MLPLM(), _inputs(), lean=True)
+    assert not rep.ok and rep.lean.status == "unsupported" and "no proof exists" in str(rep)
+
+
+def test_lean_reports_ops_it_cannot_translate():
+    fb = _mutant("s = torch.sigmoid(a)", "s = torch.sigmoid(a) + 0 * torch.erf(a)")
+    rep = gradsmith.check(fb, MLPLM(), _inputs(), lean=True)
+    assert rep.ok and rep.lean.status == "unsupported" and "erf" in rep.lean.message, str(rep)
+    assert "proof not attempted" in str(rep)

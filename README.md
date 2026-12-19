@@ -78,7 +78,33 @@ gradsmith.check: WRONG  (4/11 gradients match, 3 random trials, float64)
 ```
 
 [`gradsmith/examples/mlp_lm.py`](gradsmith/examples/mlp_lm.py) has a hand-written example.
-A Lean mode (`lean=True`) that proves your backward correct, not just tests it, is in progress.
+
+**`lean=True` proves it instead of testing it.** gradsmith cuts your backward into one segment
+per op (RMSNorm, linear, SwiGLU, residual add, embedding, cross-entropy). For each segment, Lean
+proves that your forward and backward code equal a rule that is already proven correct. Your
+factoring doesn't matter, and stashed or recomputed values are fine.
+
+```python
+gradsmith.check(forward_backward, model, (tokens, targets), lean=True)
+```
+```
+gradsmith.check: CORRECT and PROVEN  (11/11 gradients match, 3 random trials, float64)
+  lean: PROVEN — 16 segments, the backward pass is the true gradient over ℝ
+```
+
+This catches bugs that numbers can't. A branch like `torch.where(a > 50, 0, ...)` never fires on
+test data, so every number matches, but the proof fails and names the segment and your lines:
+
+```
+gradsmith.check: NOT PROVEN (numerically correct on the sampled inputs, but Lean rejects it)
+    segment 4 (swiglu mul_2): backward not proven; your code for it:
+      mlp_lm.py:118  db = torch.where(a > 50, torch.zeros_like(a), dh * a * s)
+```
+
+What is proven: each segment's math, and that reverse mode over those segments gives the true
+gradient. What is checked numerically rather than proven: how your code wires the segments
+together, and floating point. The Lean mode needs this repo's `lean/` project built, and handles
+the ops listed above. Anything else is reported as "proof not attempted", never as proven.
 
 ## Fused kernels (opt in)
 
@@ -111,8 +137,8 @@ This is the same program, except that matched ops call fused kernels:
 
 | | how |
 |---|---|
-| **Proven** (Lean 4 + Mathlib, 52 theorems, no `sorry`) | Every rule's backward is the adjoint of the true derivative over ℝ. Reverse mode over any graph built from proven ops gives the true gradient. |
-| **Tested** | Floating point and kernels: 163 CPU tests and 21 GPU tests. They check against autograd, finite differences and float64 references, and 133/133 deliberately broken rules are caught. |
+| **Proven** (Lean 4 + Mathlib, 65 theorems, no `sorry`) | Every rule's backward is the adjoint of the true derivative over ℝ. Reverse mode over any graph built from proven ops gives the true gradient. |
+| **Tested** | Floating point and kernels: 168 CPU tests and 21 GPU tests. They check against autograd, finite differences and float64 references, and 133/133 deliberately broken rules are caught. |
 | **Real models** | GPT-2, Llama 3.2 1B and Mistral 7B weights match autograd to about 5e-6 in fp32. |
 | **Not covered** | Llama 4's complex-number RoPE has no proof. Cross-entropy proofs assume no ignored targets. The kernels themselves are tested, not proven. |
 

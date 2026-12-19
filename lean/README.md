@@ -5,7 +5,7 @@ This folder holds the Lean 4 + Mathlib proofs that gradsmith's backward rules ar
 ```bash
 lake exe cache get              # once: fetch prebuilt Mathlib (never `lake clean`: it wipes Mathlib too)
 lake build                      # about 1 min for Gradsmith on top of the cache
-./scripts/check_no_sorry.sh     # no sorry/admit/axiom; prints #print axioms for 51 main theorems
+./scripts/check_no_sorry.sh     # no sorry/admit/axiom; prints #print axioms for 65 main theorems
 ```
 
 | File | Contents |
@@ -15,3 +15,4 @@ lake build                      # about 1 min for Gradsmith on top of the cache
 | `Gradsmith/Rules/*.lean` | One `IsVJP` theorem per op: linear/matmul/bmm, elementwise (add, mul, scale, SiLU, SwiGLU, GELU erf/tanh), embedding, RMSNorm, LayerNorm, RoPE, softmax, attention/GQA, cross-entropy, scatter; rsqrt and div hold pointwise (`IsVJPAt`) on their domains |
 | `Gradsmith/Graph.lean` | Straight-line program language, reverse-mode interpreter (recursive and tape-based), soundness theorems |
 | `Gradsmith/Ops.lean` | The milestone `Op` enum, each op tied to its rule; `program_isVJP`, `program_hasGradientAt` |
+| `Gradsmith/Check/*.lean` | `gradsmith.check(..., lean=True)`: ATen-level op semantics (`Aten`), their VJP rules (`Rules`), segment programs and the combining theorem (`Program`), the `vjp_eq` tactic (`Tactic`), tactic targets (`Tests`), worked examples (`Example` generic, `ExampleFin` = the generated-file format reference) |

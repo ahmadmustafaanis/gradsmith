@@ -14,8 +14,8 @@ same scalar loss. Two independent checks run in float64:
 * **finite differences**: directional derivatives of *your* loss, per parameter, so the verdict
   on a wrong gradient never rests on gradsmith alone.
 
-``lean=True`` (in progress, not available yet) will additionally prove, over the reals, that your
-backward equals the true gradient.
+``lean=True`` additionally proves, in Lean over the reals, that your backward is the true gradient
+(see ``gradsmith.check_lean`` for exactly what is proven); it needs the repo's ``lean/`` project built.
 """
 
 from __future__ import annotations
@@ -56,7 +56,8 @@ class CheckReport:
     suspects: list[tuple[str, int, str]] = field(default_factory=list)  # (file, line, variable)
 
     def __bool__(self) -> bool:
-        return self.ok
+        """Numerically correct, and proven too when ``lean=True`` was asked for."""
+        return self.ok and (self.lean is None or self.lean.proven)
 
     @property
     def wrong(self) -> list[ParamCheck]:
@@ -64,7 +65,16 @@ class CheckReport:
 
     def __str__(self) -> str:
         n = len(self.params)
-        head = "CORRECT" if self.ok else "WRONG"
+        if not self.ok:
+            head = "WRONG"
+        elif self.lean is None:
+            head = "CORRECT"
+        elif self.lean.proven:
+            head = "CORRECT and PROVEN"
+        elif self.lean.status == "not proven":
+            head = "NOT PROVEN (numerically correct on the sampled inputs, but Lean rejects it)"
+        else:
+            head = "CORRECT (numerically); proof not attempted"
         lines = [f"gradsmith.check: {head}  ({n - len(self.wrong)}/{n} gradients match, "
                  f"{self.trials} random trials, float64)"]
         lines.append(f"  loss vs model: relative error {self.loss_error:.1e}")
@@ -200,9 +210,10 @@ def check(forward_backward: FB, model: torch.nn.Module, inputs: tuple, *, lean: 
     if wrong and locate_bugs:
         report.suspects = _locate(forward_backward, model64, inputs64, ref, base, wrong)
     if lean:
-        try:
-            from .check_lean import prove
-        except ImportError:
-            raise NotImplementedError("check(lean=True) is not available yet; the numeric check above is") from None
-        report.lean = prove(forward_backward, model64, inputs64, out_dir=lean_dir)
+        from .check_lean import LeanReport, prove
+
+        if ok:
+            report.lean = prove(forward_backward, model64, inputs64, out_dir=lean_dir)
+        else:
+            report.lean = LeanReport("unsupported", message="skipped: the numeric check found wrong gradients, so no proof exists")
     return report

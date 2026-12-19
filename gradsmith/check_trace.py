@@ -265,26 +265,7 @@ def locate(trace: UserTrace, al: Alignment, wrong: list[str], params, inputs) ->
             good |= ancestors(nodes[m])
     suspects = ancestors(bad[0]) - good
 
-    values = trace.run(params, inputs)
-    assigns = user_assignments(trace.gm.meta["fb"], params, inputs)
-    by_shape: dict = {}
-    for a in assigns:
-        by_shape.setdefault(tuple(a.value.shape), []).append(a)
-
-    def lines_of(name, depth=0) -> list[Assign]:
-        """Every assignment that bound this node's value; else those of its first user that has one."""
-        v = values.get(name)
-        if v is not None and v.is_floating_point():
-            hits = [a for a in by_shape.get(tuple(v.shape), []) if torch.allclose(a.value, v, rtol=1e-12, atol=1e-300)]
-            if hits:
-                return hits
-        if depth < 8:
-            for u in sorted(nodes[name].users, key=lambda n: order[n.name]):
-                if u.op == "call_function":
-                    r = lines_of(u.name, depth + 1)
-                    if r:
-                        return r
-        return []
+    lines_of = LineMap(trace, params, inputs)
 
     lines: dict[tuple[str, int], str] = {}
     for s in sorted(suspects, key=lambda s: order[s]):
@@ -292,3 +273,32 @@ def locate(trace: UserTrace, al: Alignment, wrong: list[str], params, inputs) ->
             lines.setdefault((a.file, a.line), a.var)
     return [(f, ln, v) for (f, ln), v in sorted(lines.items(), key=lambda kv: kv[0][1])]
 
+
+
+class LineMap:
+    """node name -> the user's assignments (file, line, variable) that bound its value.
+
+    A node with no variable of its own (a sub-expression) gets those of its first user that has one.
+    """
+
+    def __init__(self, trace: UserTrace, params, inputs):
+        self.nodes = {n.name: n for n in trace.gm.graph.nodes}
+        self.order = {n.name: i for i, n in enumerate(trace.gm.graph.nodes)}
+        self.values = trace.run(params, inputs)
+        self.by_shape: dict = {}
+        for a in user_assignments(trace.gm.meta["fb"], params, inputs):
+            self.by_shape.setdefault(tuple(a.value.shape), []).append(a)
+
+    def __call__(self, name: str, depth: int = 0) -> list[Assign]:
+        v = self.values.get(name)
+        if v is not None and v.is_floating_point():
+            hits = [a for a in self.by_shape.get(tuple(v.shape), []) if torch.allclose(a.value, v, rtol=1e-12, atol=1e-300)]
+            if hits:
+                return hits
+        if depth < 8:
+            for u in sorted(self.nodes[name].users, key=lambda n: self.order[n.name]):
+                if u.op == "call_function":
+                    r = self(u.name, depth + 1)
+                    if r:
+                        return r
+        return []

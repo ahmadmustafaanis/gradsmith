@@ -77,6 +77,19 @@ THEOREMS=(
   Gradsmith.Op.isVJP
   Gradsmith.program_isVJP
   Gradsmith.program_hasGradientAt
+  Gradsmith.IsVJP.fanout
+  Gradsmith.aten.mm_isVJP
+  Gradsmith.aten.linear_isVJP
+  Gradsmith.aten.softmax_isVJP
+  Gradsmith.aten.relu2_isVJP
+  Gradsmith.aten.relu_isVJPAt
+  Gradsmith.aten.rsqrt_isVJPAt
+  Gradsmith.Check.hasGradientAt
+  Gradsmith.Check.fwd_isVJPAt
+  Gradsmith.Check.hasGradientAt_on
+  Gradsmith.Check.Example.grad_correct
+  Gradsmith.Check.Example.grad_correct_relu
+  Gradsmith.Check.Generated.MlpLm.grad_correct
 )
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

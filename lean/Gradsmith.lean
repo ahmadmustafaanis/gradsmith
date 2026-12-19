@@ -27,3 +27,11 @@ import Gradsmith.Rules.Pointwise
 import Gradsmith.Rules.Scatter
 import Gradsmith.Graph
 import Gradsmith.Ops
+import Gradsmith.Check.Attr
+import Gradsmith.Check.Aten
+import Gradsmith.Check.Rules
+import Gradsmith.Check.Program
+import Gradsmith.Check.Tactic
+import Gradsmith.Check.Tests
+import Gradsmith.Check.Example
+import Gradsmith.Check.ExampleFin
