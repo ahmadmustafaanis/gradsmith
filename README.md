@@ -6,6 +6,12 @@
 - **Proof-backed.** Every gradient rule has a Lean 4 + Mathlib theorem showing it is the true derivative.
 - **Fused kernels, opt in.** Triton kernels for RMSNorm, RoPE, SwiGLU, attention and linear + cross-entropy, kept as a separate layer.
 
+## Why
+
+Agents now write our backward passes. Dropping autograd for a hand-written `forward_backward` used to be too much work. Now a coding agent writes it in minutes, with every stash and recompute trick included. "The agent wrote the backward math and I don't fully follow it" is becoming normal.
+
+The hard part is no longer writing the backward pass; it's trusting it. A wrong gradient doesn't crash. It just trains a slightly worse model. gradsmith checks the math: every gradient rule is proven in Lean, and the generated backward comes with checks against autograd, finite differences and deliberately broken rules.
+
 ## Install
 
 Python 3.12 and PyTorch 2.6 or newer.
