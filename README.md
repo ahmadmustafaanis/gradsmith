@@ -127,6 +127,7 @@ This is the same program, except that matched ops call fused kernels:
 
 | file | what it shows | needs |
 |---|---|---|
+| [`examples/00_train_your_model.py`](examples/00_train_your_model.py) | define your own model, get its backward as a file, train with that file alone (no autograd) | CPU |
 | [`examples/01_plain_backprop.py`](examples/01_plain_backprop.py) | generate, save, train 5 steps, compare with autograd | CPU |
 | [`examples/02_huggingface.py`](examples/02_huggingface.py) | a Hugging Face Llama, and the Lean theorem behind each op | CPU, `transformers` |
 | [`examples/03_fused_kernels.py`](examples/03_fused_kernels.py) | plain vs fused vs eager step time | NVIDIA GPU |
