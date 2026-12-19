@@ -105,6 +105,29 @@ def test_autograd_inside_is_not_allowed():
         gradsmith.check(fb, MLPLM(), _inputs())
 
 
+def test_exact_zero_gradient_is_not_a_false_alarm():
+    """One token: attention's q/k weights get exactly zero gradient, the reference ~1e-16 noise.
+
+    Found when checking agent-written Llama backward passes, which return an exact 0 there.
+    """
+    from gradsmith.examples.tiny_llama import LlamaConfig, TinyLlama
+
+    cfg = LlamaConfig(tie_embeddings=True)
+    tok = torch.randint(0, cfg.vocab_size, (1, 1), generator=torch.Generator().manual_seed(0))
+    m64 = TinyLlama(cfg).double()
+    ref = gradsmith.compile(m64, (tok, tok))
+
+    def fb(params, tokens, targets):
+        with torch.no_grad():
+            for n, p in m64.named_parameters():
+                p.copy_(params[n])
+        loss, grads = ref.value_and_grad(tokens, targets)
+        return loss, {n: torch.zeros_like(g) if g.norm() < 1e-12 else g for n, g in grads.items()}
+
+    rep = gradsmith.check(fb, TinyLlama(cfg), (tok, tok))
+    assert rep.ok, str(rep)
+
+
 # ------------------------------------------------------------------ lean=True
 
 from gradsmith.check_lean import LEAN_DIR  # noqa: E402

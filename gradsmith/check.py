@@ -128,7 +128,10 @@ def _fd(fb: FB, params, inputs, name, grad, gen, eps=1e-6) -> float:
     lo[name] = params[name] - scale * v
     num = (_call(fb, hi, inputs)[0] - _call(fb, lo, inputs)[0]).item() / (2 * scale)
     ana = (grad * v).sum().item()
-    return abs(num - ana) / max(abs(num), abs(ana), 1e-12)
+    # a random direction can be nearly orthogonal to the gradient; measure against the size a
+    # typical directional derivative has (‖grad‖/√n), not only this one's, so FD noise is not a "bug"
+    typical = grad.norm().item() / max(grad.numel(), 1) ** 0.5
+    return abs(num - ana) / max(abs(num), abs(ana), typical, 1e-12)
 
 
 def _locate(fb, model64, inputs64, ref, params, wrong):
@@ -144,12 +147,17 @@ def _locate(fb, model64, inputs64, ref, params, wrong):
 
 
 def check(forward_backward: FB, model: torch.nn.Module, inputs: tuple, *, lean: bool = False,
-          trials: int = 3, rtol: float = 1e-7, fd_rtol: float = 1e-4, seed: int = 0,
+          trials: int = 3, rtol: float = 1e-6, fd_rtol: float = 1e-4, seed: int = 0,
           lean_dir=None, locate_bugs: bool = True) -> CheckReport:
     """Check ``forward_backward`` against gradsmith's proven reference and finite differences.
 
     Runs in float64 on CPU copies; ``forward_backward`` should not hard-code a dtype or device.
     Trial 0 uses the model's own parameters, the others perturb them randomly.
+
+    A gradient's relative error is measured against its own norm, floored at 1e-6 of the norm of
+    all gradients together: a gradient that is truly zero (e.g. attention's q/k weights with a
+    single token) then accepts an exact 0 where the reference holds rounding noise. ``rtol``
+    leaves room for models that build buffers (RoPE tables, masks) in float32 before the cast.
     """
     from .api import compile as gs_compile
 
@@ -170,6 +178,7 @@ def check(forward_backward: FB, model: torch.nn.Module, inputs: tuple, *, lean: 
                 p.copy_(params[n])
         ref_loss, ref_grads = ref.value_and_grad(*inputs64)
         loss, grads = _call(forward_backward, params, inputs64)
+        floor = 1e-6 * sum(r.norm() ** 2 for r in ref_grads.values()).sqrt().item()
         loss_err = max(loss_err, _rel(torch.as_tensor(loss, dtype=torch.float64), ref_loss))
         extra = sorted(set(grads) - set(names))
         if extra and t == 0:
@@ -189,7 +198,7 @@ def check(forward_backward: FB, model: torch.nn.Module, inputs: tuple, *, lean: 
             if not torch.isfinite(g).all():
                 r.problem, r.rel_error = "nan/inf", float("inf")
                 continue
-            e = _rel(g, ref_grads[n])
+            e = ((g - ref_grads[n]).norm() / max(ref_grads[n].norm().item(), floor, 1e-300)).item()
             r.fd_rel_error = max(r.fd_rel_error, _fd(forward_backward, params, inputs64, n, g, gen))
             if e > r.rel_error:
                 r.rel_error = e
